@@ -1,0 +1,113 @@
+{
+    "project": "GlowTrend",
+    "evaluation_version": "V0.1",
+    "generated_at": "2026-12-29T19:57:43.388953+08:00",
+    "metrics": {
+        "total_cases": 6,
+        "tool_selection": {
+            "correct": 6,
+            "total": 6,
+            "accuracy": 100.0
+        },
+        "parameter_extraction": {
+            "correct": 5,
+            "total": 5,
+            "accuracy": 100.0
+        },
+        "no_tool_decision": {
+            "correct": 1,
+            "total": 1,
+            "accuracy": 100.0
+        }
+    },
+    "results": [
+        {
+            "id": "E001",
+            "question": "查询评论量排名前三的品牌",
+            "expected_tool": "get_top_brands_by_reviews",
+            "actual_tool_calls": [
+                {
+                    "name": "get_top_brands_by_reviews",
+                    "args": {
+                        "limit": 3
+                    }
+                }
+            ],
+            "selection_pass": true,
+            "parameter_pass": true,
+            "error": null
+        },
+        {
+            "id": "E002",
+            "question": "找出评论最多的前五个产品",
+            "expected_tool": "get_top_products_by_reviews",
+            "actual_tool_calls": [
+                {
+                    "name": "get_top_products_by_reviews",
+                    "args": {
+                        "limit": 5
+                    }
+                }
+            ],
+            "selection_pass": true,
+            "parameter_pass": true,
+            "error": null
+        },
+        {
+            "id": "E003",
+            "question": "统计品牌、产品和评论表的总记录数",
+            "expected_tool": "get_table_counts",
+            "actual_tool_calls": [
+                {
+                    "name": "get_table_counts",
+                    "args": {}
+                }
+            ],
+            "selection_pass": true,
+            "parameter_pass": true,
+            "error": null
+        },
+        {
+            "id": "E004",
+            "question": "在评论量前五的品牌中，找出平均评分最高和最低的品牌，最低评论数要求为1000",
+            "expected_tool": "get_brand_rating_extremes",
+            "actual_tool_calls": [
+                {
+                    "name": "get_brand_rating_extremes",
+                    "args": {
+                        "min_reviews": 1000,
+                        "top_review_brands": 5
+                    }
+                }
+            ],
+            "selection_pass": true,
+            "parameter_pass": true,
+            "error": null
+        },
+        {
+            "id": "E005",
+            "question": "查询全库中评论至少1000条的品牌评分最高和最低的品牌",
+            "expected_tool": "get_brand_rating_extremes",
+            "actual_tool_calls": [
+                {
+                    "name": "get_brand_rating_extremes",
+                    "args": {
+                        "min_reviews": 1000
+                    }
+                }
+            ],
+            "selection_pass": true,
+            "parameter_pass": true,
+            "error": null
+        },
+        {
+            "id": "E006",
+            "question": "解释一下为什么评论数量不等于产品销量",
+            "expected_tool": null,
+            "actual_tool_calls": [],
+            "selection_pass": true,
+            "parameter_pass": null,
+            "error": null
+        }
+    ]
+}

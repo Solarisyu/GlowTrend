@@ -1,0 +1,22 @@
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local datasets
+data/
+
+# Development backups
+*_backup.py
+*_before_fix.py
+
+# IDE configuration
+.vscode/
+.idea/
