@@ -1,54 +1,142 @@
-
 [
   {
     "id": "E001",
-    "category": "tool_selection",
-    "question": "查询评论量排名前三的品牌",
-    "expected_tool": "get_top_brands_by_reviews",
-    "expected_args": {
-      "limit": 3
-    }
-  },
-  {
-    "id": "E002",
-    "category": "tool_selection",
-    "question": "找出评论最多的前五个产品",
-    "expected_tool": "get_top_products_by_reviews",
-    "expected_args": {
-      "limit": 5
-    }
-  },
-  {
-    "id": "E003",
-    "category": "tool_selection",
-    "question": "统计品牌、产品和评论表的总记录数",
+    "category": "table_count",
+    "question": "统计品牌、产品和评论三张表的总记录数。",
     "expected_tool": "get_table_counts",
     "expected_args": {}
   },
   {
+    "id": "E002",
+    "category": "brand_ranking",
+    "question": "查询评论数量排名前三的品牌。",
+    "expected_tool": "get_top_brands_by_reviews",
+    "expected_args": {"limit": 3}
+  },
+  {
+    "id": "E003",
+    "category": "brand_ranking",
+    "question": "列出评论量最高的前10个品牌。",
+    "expected_tool": "get_top_brands_by_reviews",
+    "expected_args": {"limit": 10}
+  },
+  {
     "id": "E004",
-    "category": "parameter_extraction",
-    "question": "在评论量前五的品牌中，找出平均评分最高和最低的品牌，最低评论数要求为1000",
-    "expected_tool": "get_brand_rating_extremes",
-    "expected_args": {
-      "min_reviews": 1000,
-      "top_review_brands": 5
-    }
+    "category": "product_ranking",
+    "question": "找出评论数量最多的前五个产品。",
+    "expected_tool": "get_top_products_by_reviews",
+    "expected_args": {"limit": 5}
   },
   {
     "id": "E005",
-    "category": "parameter_extraction",
-    "question": "查询全库中评论至少1000条的品牌评分最高和最低的品牌",
-    "expected_tool": "get_brand_rating_extremes",
-    "expected_args": {
-      "min_reviews": 1000
-    }
+    "category": "product_ranking",
+    "question": "查询评论量排名前20的产品。",
+    "expected_tool": "get_top_products_by_reviews",
+    "expected_args": {"limit": 20}
   },
   {
     "id": "E006",
+    "category": "brand_rating_extremes",
+    "question": "在评论量排名前五的品牌中，找出平均评分最高和最低的品牌，只统计评论不少于1000条的品牌。",
+    "expected_tool": "get_brand_rating_extremes",
+    "expected_args": {"min_reviews": 1000, "top_review_brands": 5}
+  },
+  {
+    "id": "E007",
+    "category": "brand_rating_extremes",
+    "question": "在全库所有品牌中，找出评论数量至少1000条的品牌里平均评分最高和最低的品牌。",
+    "expected_tool": "get_brand_rating_extremes",
+    "expected_args": {"min_reviews": 1000}
+  },
+  {
+    "id": "E008",
+    "category": "brand_rating_extremes",
+    "question": "限定评论量前十的品牌，比较其中评论数不少于1000条的品牌平均评分极值。",
+    "expected_tool": "get_brand_rating_extremes",
+    "expected_args": {"min_reviews": 1000, "top_review_brands": 10}
+  },
+  {
+    "id": "E009",
+    "category": "brand_rating_extremes",
+    "question": "全库范围内，筛选评论数量不少于10000条的品牌，找出平均评分最高和最低的品牌。",
+    "expected_tool": "get_brand_rating_extremes",
+    "expected_args": {"min_reviews": 10000}
+  },
+  {
+    "id": "E010",
+    "category": "brand_rating_extremes",
+    "question": "只看评论量排名前三的品牌，找出其中评论不少于500条的品牌评分最高者和最低者。",
+    "expected_tool": "get_brand_rating_extremes",
+    "expected_args": {"min_reviews": 500, "top_review_brands": 3}
+  },
+  {
+    "id": "E011",
+    "category": "review_trends",
+    "question": "按年度统计评论数量、平均评分和推荐率的变化趋势。",
+    "expected_tool": "get_review_trends",
+    "expected_args": {"granularity": "year"}
+  },
+  {
+    "id": "E012",
+    "category": "review_trends",
+    "question": "按月份分析评论数量和平均评分的变化趋势。",
+    "expected_tool": "get_review_trends",
+    "expected_args": {"granularity": "month"}
+  },
+  {
+    "id": "E013",
+    "category": "review_trends",
+    "question": "查看每一年的评论趋势。",
+    "expected_tool": "get_review_trends",
+    "expected_args": {"granularity": "year"}
+  },
+  {
+    "id": "E014",
+    "category": "review_trends",
+    "question": "把评论数据按月汇总，观察月度变化。",
+    "expected_tool": "get_review_trends",
+    "expected_args": {"granularity": "month"}
+  },
+  {
+    "id": "E015",
     "category": "no_tool",
-    "question": "解释一下为什么评论数量不等于产品销量",
+    "question": "为什么评论数量不等于产品销量？",
     "expected_tool": null,
     "expected_args": {}
+  },
+  {
+    "id": "E016",
+    "category": "no_tool",
+    "question": "解释一下平均评分和推荐率有什么区别。",
+    "expected_tool": null,
+    "expected_args": {}
+  },
+  {
+    "id": "E017",
+    "category": "no_tool",
+    "question": "你好，请简单介绍一下你能帮助我做什么。",
+    "expected_tool": null,
+    "expected_args": {}
+  },
+  {
+    "id": "E018",
+    "category": "no_tool",
+    "question": "在数据分析中，为什么需要关注样本量和缺失值？",
+    "expected_tool": null,
+    "expected_args": {}
+  },
+  {
+    "id": "E019",
+    "category": "brand_ranking",
+    "question": "查询评论量排名第一的品牌。",
+    "expected_tool": "get_top_brands_by_reviews",
+    "expected_args": {"limit": 1}
+  },
+  {
+    "id": "E020",
+    "category": "product_ranking",
+    "question": "给我评论数量最多的前三个产品。",
+    "expected_tool": "get_top_products_by_reviews",
+    "expected_args": {"limit": 3}
   }
 ]

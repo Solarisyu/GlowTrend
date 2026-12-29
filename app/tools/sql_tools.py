@@ -211,6 +211,79 @@ def get_brand_rating_extremes(
 # 6. 本地运行入口
 # ==========================================
 
+def get_review_trends(granularity="year"):
+    """
+    查询评论数量、平均评分和推荐率的时间趋势。
+
+    granularity:
+        year：按年统计
+        month：按月统计
+
+    推荐率只统计 is_recommended 非空的评论。
+    同时返回推荐数据覆盖率。
+    """
+
+    if granularity not in ("year", "month"):
+        raise ValueError("granularity 必须是 year 或 month")
+
+    # 只允许使用预先定义的 SQL 表达式
+    period_expressions = {
+        "year": "DATE_TRUNC('year', submission_time)::date",
+        "month": "DATE_TRUNC('month', submission_time)::date",
+    }
+
+    period_expression = period_expressions[granularity]
+
+    sql = f"""
+        SELECT
+            {period_expression} AS period_start,
+
+            COUNT(*) AS review_count,
+
+            ROUND(
+                AVG(rating)::numeric,
+                4
+            ) AS avg_rating,
+
+            COUNT(*) FILTER (
+                WHERE is_recommended IS TRUE
+            ) AS recommended_count,
+
+            COUNT(*) FILTER (
+                WHERE is_recommended IS FALSE
+            ) AS not_recommended_count,
+
+            COUNT(is_recommended)
+                AS recommendation_response_count,
+
+            CASE
+                WHEN COUNT(is_recommended) > 0
+                THEN ROUND(
+                    100.0
+                    * COUNT(*) FILTER (
+                        WHERE is_recommended IS TRUE
+                    )
+                    / COUNT(is_recommended),
+                    2
+                )
+                ELSE NULL
+            END AS recommendation_rate_pct,
+
+            ROUND(
+                100.0 * COUNT(is_recommended)
+                / NULLIF(COUNT(*), 0),
+                2
+            ) AS recommendation_coverage_pct
+
+        FROM reviews
+
+        GROUP BY period_start
+
+        ORDER BY period_start;
+    """
+
+    return execute_read_query(sql)
+
 def main():
     print("=" * 65)
     print("GlowTrend Python SQL 查询工具")

@@ -16,6 +16,7 @@ from app.tools.sql_tools import (
     get_top_brands_by_reviews,
     get_top_products_by_reviews,
     get_brand_rating_extremes,
+    get_review_trends,
 )
 
 
@@ -95,6 +96,18 @@ TOOLS = [
                 "minimum": 1,
                 "maximum": 50,
             },
+        },
+    ),
+
+    define_tool(
+        "get_review_trends",
+        "查询评论数量、平均评分、推荐率和推荐数据覆盖率的时间趋势。用户未指定统计粒度时按年统计；明确要求月度趋势时按月统计。",
+        {
+            "granularity": {
+                "type": "string",
+                "enum": ["year", "month"],
+                "description": "统计粒度：year 按年统计；month 按月统计。默认 year。",
+            }
         },
     ),
 ]
@@ -178,6 +191,128 @@ def tool_get_brand_rating_extremes(
     }
 
 
+def tool_get_review_trends(granularity="year"):
+    # 查询评论时间趋势，并在 Python 端预先计算确定性统计结果。
+    # LLM 负责解释趋势；排名、总量、极值由 Python 计算。
+    from decimal import Decimal
+
+    if granularity not in ("year", "month"):
+        raise ValueError("granularity 必须是 year 或 month")
+
+    rows = get_review_trends(granularity)
+    columns = [
+        "period_start",
+        "review_count",
+        "avg_rating",
+        "recommended_count",
+        "not_recommended_count",
+        "recommendation_response_count",
+        "recommendation_rate_pct",
+        "recommendation_coverage_pct",
+    ]
+    results = format_rows(rows, columns)
+
+    def as_decimal(value):
+        return None if value is None else Decimal(str(value))
+
+    def review_count(item):
+        return int(item["review_count"] or 0)
+
+    def period_key(item):
+        return str(item["period_start"])
+
+    ranked_periods = sorted(
+        results,
+        key=lambda item: (-review_count(item), period_key(item)),
+    )
+
+    lowest_review_period = (
+        min(results, key=lambda item: (review_count(item), period_key(item)))
+        if results else None
+    )
+
+    rating_rows = [
+        item for item in results
+        if as_decimal(item.get("avg_rating")) is not None
+    ]
+    highest_avg_rating_period = (
+        max(rating_rows, key=lambda item: (
+            as_decimal(item["avg_rating"]), period_key(item)
+        ))
+        if rating_rows else None
+    )
+    lowest_avg_rating_period = (
+        min(rating_rows, key=lambda item: (
+            as_decimal(item["avg_rating"]), period_key(item)
+        ))
+        if rating_rows else None
+    )
+
+    recommendation_rows = [
+        item for item in results
+        if as_decimal(item.get("recommendation_rate_pct")) is not None
+    ]
+    highest_recommendation_rate_period = (
+        max(recommendation_rows, key=lambda item: (
+            as_decimal(item["recommendation_rate_pct"]), period_key(item)
+        ))
+        if recommendation_rows else None
+    )
+    lowest_recommendation_rate_period = (
+        min(recommendation_rows, key=lambda item: (
+            as_decimal(item["recommendation_rate_pct"]), period_key(item)
+        ))
+        if recommendation_rows else None
+    )
+
+    no_recommendation_data_periods = [
+        period_key(item)
+        for item in results
+        if (
+            item.get("recommendation_rate_pct") is None
+            or int(item.get("recommendation_response_count") or 0) == 0
+        )
+    ]
+
+    # 当前数据集的已知边界周期；这些周期不是完整自然周期。
+    partial_periods = (
+        ["2008-08", "2023-03"]
+        if granularity == "month"
+        else ["2008", "2023"]
+    )
+
+    summary = {
+        "period_count": len(results),
+        "total_review_count": sum(review_count(item) for item in results),
+        "highest_review_period": ranked_periods[0] if ranked_periods else None,
+        "lowest_review_period": lowest_review_period,
+        "top_10_periods": ranked_periods[:10],
+        "highest_avg_rating_period": highest_avg_rating_period,
+        "lowest_avg_rating_period": lowest_avg_rating_period,
+        "highest_recommendation_rate_period": highest_recommendation_rate_period,
+        "lowest_recommendation_rate_period": lowest_recommendation_rate_period,
+        "no_recommendation_data_periods": no_recommendation_data_periods,
+        "partial_periods": partial_periods,
+    }
+
+    return {
+        "granularity": granularity,
+        "metric_definitions": {
+            "period_start": "统计周期的开始日期",
+            "review_count": "该时间段内的评论总数",
+            "avg_rating": "该时间段内的平均评分",
+            "recommended_count": "明确表示推荐的评论数",
+            "not_recommended_count": "明确表示不推荐的评论数",
+            "recommendation_response_count": "具有明确推荐状态的评论数",
+            "recommendation_rate_pct": "在具有明确推荐状态的评论中，推荐评论所占的百分比",
+            "recommendation_coverage_pct": "具有明确推荐状态的评论占全部评论的百分比",
+        },
+        "summary": summary,
+        "results": results,
+    }
+
+
+
 # ==========================================
 # 4. 工具白名单
 # ==========================================
@@ -187,6 +322,7 @@ TOOL_FUNCTIONS = {
     "get_top_brands_by_reviews": tool_get_top_brands,
     "get_top_products_by_reviews": tool_get_top_products,
     "get_brand_rating_extremes": tool_get_brand_rating_extremes,
+    "get_review_trends": tool_get_review_trends,
 }
 
 
@@ -250,11 +386,13 @@ SYSTEM_PROMPT = """
 5. 查询评论量前N个品牌中的评分最高和最低值时，
    只调用一次 get_brand_rating_extremes，必须传入 top_review_brands=N。
 6. 上述前N品牌评分极值查询，严禁先调用 get_top_brands_by_reviews。
-   get_brand_rating_extremes 内部已经完成评论量前N品牌筛选，
-   不需要也不得额外查询品牌排名。
+   get_brand_rating_extremes 内部已经完成评论量前N品牌筛选。
 7. 查询全库评分极值时，不传 top_review_brands。
 8. 必须遵守用户指定的评论数量门槛；用户未指定时使用工具默认值。
 9. 一个工具足以完成的查询，不得额外调用其他工具获取重复数据。
+10. 查询评论数量、平均评分或推荐率随时间变化时，使用 get_review_trends。
+11. 用户没有指定统计粒度时，默认使用 year；用户明确要求月度趋势或每月变化时，使用 month。
+12. 评论趋势查询优先调用 get_review_trends 一次完成，不得为同一问题额外调用其他工具获取重复数据。
 
 数据分析规则：
 
@@ -262,21 +400,48 @@ SYSTEM_PROMPT = """
 2. 不允许自行编写或执行 SQL。
 3. 必须区分评论量排名与评分排名。
 4. highest 表示最高评分，lowest 表示最低评分。
-5. 必须说明查询范围和评论数量门槛。
+5. 必须说明查询范围、统计粒度及必要的数据限制。
 6. 工具报错或无结果时如实说明。
 7. 评论数量不等于销量或市场份额。
-8. 数据集评论时间范围为
-   2008-08-28 至 2023-03-21，
+8. 数据集评论时间范围为 2008-08-28 至 2023-03-21，
    不代表当前实时市场表现。
 9. 不得将相关性解释为因果关系。
 10. 不得仅凭评论数量推断样本具有代表性。
+11. recommendation_rate_pct 只表示具有明确推荐状态的评论中的推荐比例，
+    不得把缺失的 is_recommended 当作不推荐。
+12. 必须结合 recommendation_coverage_pct 解释推荐率；
+    覆盖率为 0% 或 recommendation_rate_pct 为 null 时，
+    表示没有可用推荐状态数据，不代表推荐率为 0%。
+13. 推荐率比较必须同时关注 recommendation_response_count，避免忽略样本量差异。
+14. 2008 年和 2023 年均为不完整年度；月度统计中 2008-08 和 2023-03
+    也是不完整月份。不得将不完整周期描述为完整周期。
+15. 评论趋势反映数据集中的评论记录变化，不代表销量、市场份额或当前实时市场趋势。
+16. get_review_trends 返回 summary 时，summary 是 Python 根据数据库结果计算的确定性统计：
+    - 评论量最高/最低周期：使用 summary.highest_review_period /
+      summary.lowest_review_period。
+    - 评论量前十名：直接使用 summary.top_10_periods。
+    - 平均评分最高/最低周期：使用对应的
+      summary.highest_avg_rating_period / summary.lowest_avg_rating_period。
+    - 推荐率最高/最低周期：使用对应的
+      summary.highest_recommendation_rate_period /
+      summary.lowest_recommendation_rate_period。
+    - 不得重新手工排序、心算或改写这些排名及数值。
+17. summary.top_10_periods 最多提供前十名。用户要求更多排名时，
+    必须明确说明当前工具预计算的是前十名。
+18. 不得自行对多行数据做容易出错的总量加总或比例计算。
+    summary.total_review_count 仅代表当前查询范围内所有周期的总评论数；
+    对于 summary 未提供的自定义子区间汇总，不得猜测或编造。
+19. 展示趋势时可以引用 results 中的逐期数据，但必须准确保留原始数值；
+    不得把推荐率、推荐覆盖率和平均评分混为一谈。
 
 多轮对话规则：
 
 1. 理解用户对上一轮查询结果的指代。
-2. 如果已有对话数据足以回答，不必重复查询。
-3. 如果需要新的数据库数据，调用相应工具。
-4. 不得将不同查询范围的数据混淆。
+2. 如果已有对话数据足以回答，且用户没有要求刷新，可以复用上一轮结果。
+3. 如果用户明确说“重新查询”“刷新数据”“再查一次”等，
+   必须重新调用相应工具，不得只复述历史结果。
+4. 如果需要新的数据库数据，调用相应工具。
+5. 不得将不同查询范围、统计粒度或数据版本的结果混淆。
 
 请使用中文回答。
 """
@@ -480,11 +645,11 @@ def main():
     round_count = 0
 
     print("=" * 60)
-    print("GlowTrend AI Agent V0.4")
+    print("GlowTrend AI Agent V0.5")
     print("=" * 60)
 
     print("技术架构：DeepSeek + LangGraph + PostgreSQL")
-    print("已注册4个数据库分析工具")
+    print("已注册5个数据库分析工具")
     print("已启用 LangGraph MemorySaver")
     print("输入 /reset 开始新对话")
     print("输入 exit 退出程序")

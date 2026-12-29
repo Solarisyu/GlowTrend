@@ -98,3 +98,65 @@ def test_invalid_product_limit(limit):
 
     with pytest.raises(ValueError):
         sql_tools.get_top_products_by_reviews(limit)
+
+
+@pytest.mark.parametrize(
+    "granularity, expected_expression",
+    [
+        (
+            "year",
+            "DATE_TRUNC('year', submission_time)::date",
+        ),
+        (
+            "month",
+            "DATE_TRUNC('month', submission_time)::date",
+        ),
+    ],
+)
+def test_get_review_trends(monkeypatch, granularity, expected_expression):
+    """测试年度和月度评论趋势查询"""
+
+    expected = [
+        ("2022-01-01", 1000, 4.35, 850, 150, 1000, 85.0, 100.0),
+    ]
+
+    captured = {}
+
+    def mock_query(sql, params=None):
+        captured["sql"] = sql
+        captured["params"] = params
+        return expected
+
+    monkeypatch.setattr(
+        sql_tools,
+        "execute_read_query",
+        mock_query,
+    )
+
+    result = sql_tools.get_review_trends(granularity)
+
+    assert result == expected
+    assert captured["params"] is None
+    assert expected_expression in captured["sql"]
+    assert "GROUP BY period_start" in captured["sql"]
+    assert "ORDER BY period_start" in captured["sql"]
+    assert "recommendation_coverage_pct" in captured["sql"]
+    assert "COUNT(is_recommended)" in captured["sql"]
+
+
+@pytest.mark.parametrize(
+    "granularity",
+    [
+        "day",
+        "week",
+        "",
+        None,
+        1,
+        "year'); DROP TABLE reviews; --",
+    ],
+)
+def test_invalid_review_trends_granularity(granularity):
+    """测试非法时间粒度，防止非法 SQL 输入"""
+
+    with pytest.raises(ValueError):
+        sql_tools.get_review_trends(granularity)
