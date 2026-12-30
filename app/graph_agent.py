@@ -10,6 +10,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.llm import get_client
+from app.tools.schema_tools import get_database_schema
 
 from app.tools.sql_tools import (
     get_table_counts,
@@ -107,6 +108,20 @@ TOOLS = [
                 "type": "string",
                 "enum": ["year", "month"],
                 "description": "统计粒度：year 按年统计；month 按月统计。默认 year。",
+            }
+        },
+    ),
+
+
+    define_tool(
+        "get_database_schema",
+        "查询 PostgreSQL 数据库结构，包括数据表、视图、字段、数据类型、主键、外键、唯一约束和视图定义。用户询问数据库结构时使用。",
+        {
+            "schema_name": {
+                "type": "string",
+                "description": "PostgreSQL schema 名称，默认 public。",
+                "default": "public",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             }
         },
     ),
@@ -313,6 +328,11 @@ def tool_get_review_trends(granularity="year"):
 
 
 
+def tool_get_database_schema(schema_name="public"):
+    """查询 PostgreSQL 数据库结构。"""
+    return get_database_schema(schema_name=schema_name)
+
+
 # ==========================================
 # 4. 工具白名单
 # ==========================================
@@ -323,6 +343,7 @@ TOOL_FUNCTIONS = {
     "get_top_products_by_reviews": tool_get_top_products,
     "get_brand_rating_extremes": tool_get_brand_rating_extremes,
     "get_review_trends": tool_get_review_trends,
+    "get_database_schema": tool_get_database_schema,
 }
 
 
@@ -393,6 +414,12 @@ SYSTEM_PROMPT = """
 10. 查询评论数量、平均评分或推荐率随时间变化时，使用 get_review_trends。
 11. 用户没有指定统计粒度时，默认使用 year；用户明确要求月度趋势或每月变化时，使用 month。
 12. 评论趋势查询优先调用 get_review_trends 一次完成，不得为同一问题额外调用其他工具获取重复数据。
+13. 用户询问数据库有哪些表、视图、字段、数据类型、
+    主键、外键、唯一约束或视图定义时，使用 get_database_schema。
+14. 用户未指定 schema 时，使用默认 public。
+    用户明确指定其他 schema 时，传入对应 schema_name。
+15. get_database_schema 只读取数据库元数据，不读取业务数据行。
+    单纯的数据库结构查询只调用该工具，不得额外调用业务分析工具。
 
 数据分析规则：
 
@@ -433,6 +460,14 @@ SYSTEM_PROMPT = """
     对于 summary 未提供的自定义子区间汇总，不得猜测或编造。
 19. 展示趋势时可以引用 results 中的逐期数据，但必须准确保留原始数值；
     不得把推荐率、推荐覆盖率和平均评分混为一谈。
+
+Schema 元数据统计规则：
+
+1. 回答字段总数时，使用 column_count。
+2. 回答可空字段数量时，使用 nullable_column_count。
+3. 回答非空字段数量时，使用 not_nullable_column_count。
+4. 不得自行根据字段列表心算字段数量。
+5. 优先使用 Schema Retriever 返回的确定性统计结果。
 
 多轮对话规则：
 

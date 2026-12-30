@@ -172,3 +172,92 @@ def test_graph_tool_call_flow(monkeypatch):
 
     # Agent 应该执行两次
     assert call_count["agent"] == 2
+
+
+# ==========================================
+# 5. Schema Retriever Agent 集成测试
+# ==========================================
+
+def test_database_schema_tool_is_registered():
+
+    tool_names = [
+        item["function"]["name"]
+        for item in graph_agent.TOOLS
+    ]
+
+    assert "get_database_schema" in tool_names
+    assert "get_database_schema" in graph_agent.TOOL_FUNCTIONS
+
+    schema_tool = next(
+        item for item in graph_agent.TOOLS
+        if item["function"]["name"] == "get_database_schema"
+    )
+
+    parameters = schema_tool["function"]["parameters"]
+
+    assert "schema_name" in parameters["properties"]
+    assert "schema_name" not in parameters["required"]
+
+
+def test_execute_database_schema_tool_uses_default_schema(monkeypatch):
+
+    captured = {}
+
+    fake_result = {
+        "schema": "public",
+        "relation_count": 1,
+        "table_count": 1,
+        "view_count": 0,
+        "relations": [],
+    }
+
+    def fake_get_database_schema(schema_name="public"):
+        captured["schema_name"] = schema_name
+        return fake_result
+
+    monkeypatch.setattr(
+        graph_agent,
+        "get_database_schema",
+        fake_get_database_schema,
+    )
+
+    result = graph_agent.execute_tool(
+        "get_database_schema",
+        "{}",
+    )
+
+    result = json.loads(result)
+
+    assert captured["schema_name"] == "public"
+    assert result == fake_result
+
+
+def test_execute_database_schema_tool_accepts_custom_schema(monkeypatch):
+
+    captured = {}
+
+    def fake_get_database_schema(schema_name="public"):
+        captured["schema_name"] = schema_name
+        return {
+            "schema": schema_name,
+            "relation_count": 0,
+            "table_count": 0,
+            "view_count": 0,
+            "relations": [],
+        }
+
+    monkeypatch.setattr(
+        graph_agent,
+        "get_database_schema",
+        fake_get_database_schema,
+    )
+
+    result = graph_agent.execute_tool(
+        "get_database_schema",
+        '{"schema_name": "analytics"}',
+    )
+
+    result = json.loads(result)
+
+    assert captured["schema_name"] == "analytics"
+    assert result["schema"] == "analytics"
