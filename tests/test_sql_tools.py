@@ -1,4 +1,6 @@
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.tools import sql_tools
@@ -160,3 +162,186 @@ def test_invalid_review_trends_granularity(granularity):
 
     with pytest.raises(ValueError):
         sql_tools.get_review_trends(granularity)
+
+
+# ==========================================
+# 7. 通用只读执行层：字段名、超时与截断
+# ==========================================
+
+class FakeCursor:
+
+    def __init__(self, columns, rows):
+        self.description = [
+            SimpleNamespace(name=column)
+            for column in columns
+        ]
+        self._rows = list(rows)
+        self.executions = []
+        self.fetchmany_sizes = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executions.append((sql, params))
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchmany(self, size):
+        self.fetchmany_sizes.append(size)
+        return list(self._rows[:size])
+
+
+class FakeConnection:
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+    def cursor(self):
+        return self._cursor
+
+
+def make_fake_connection(monkeypatch, columns, rows):
+
+    cursor = FakeCursor(columns, rows)
+
+    monkeypatch.setattr(
+        sql_tools,
+        "get_connection",
+        lambda: FakeConnection(cursor),
+    )
+
+    return cursor
+
+
+def test_execute_read_query_with_columns_uses_readonly_transaction(
+    monkeypatch,
+):
+
+    cursor = make_fake_connection(
+        monkeypatch,
+        ["brand_name"],
+        [("A",), ("B",)],
+    )
+
+    result = sql_tools.execute_read_query_with_columns(
+        "SELECT brand_name FROM brands",
+        max_rows=10,
+    )
+
+    assert result["columns"] == ["brand_name"]
+    assert result["rows"] == [("A",), ("B",)]
+    assert result["row_count"] == 2
+    assert result["truncated"] is False
+    assert result["row_limit"] == 10
+    assert (
+        result["statement_timeout_ms"]
+        == sql_tools.STATEMENT_TIMEOUT_MS
+    )
+
+    assert cursor.executions[0] == (
+        "SET TRANSACTION READ ONLY",
+        None,
+    )
+    assert cursor.executions[1][0] == (
+        "SET LOCAL statement_timeout = '30000ms'"
+    )
+    assert cursor.executions[2] == (
+        "SELECT brand_name FROM brands",
+        None,
+    )
+
+
+def test_execute_read_query_with_columns_marks_truncation(
+    monkeypatch,
+):
+
+    cursor = make_fake_connection(
+        monkeypatch,
+        ["brand_name"],
+        [("A",), ("B",), ("C",)],
+    )
+
+    result = sql_tools.execute_read_query_with_columns(
+        "SELECT brand_name FROM brands",
+        max_rows=2,
+    )
+
+    assert result["rows"] == [("A",), ("B",)]
+    assert result["row_count"] == 2
+    assert result["row_limit"] == 2
+    assert result["truncated"] is True
+    assert cursor.fetchmany_sizes == [3]
+
+
+def test_execute_read_query_with_columns_not_truncated_at_limit(
+    monkeypatch,
+):
+
+    cursor = make_fake_connection(
+        monkeypatch,
+        ["brand_name"],
+        [("A",), ("B",)],
+    )
+
+    result = sql_tools.execute_read_query_with_columns(
+        "SELECT brand_name FROM brands",
+        max_rows=2,
+    )
+
+    assert result["rows"] == [("A",), ("B",)]
+    assert result["truncated"] is False
+    assert cursor.fetchmany_sizes == [3]
+
+
+@pytest.mark.parametrize(
+    "max_rows",
+    [0, -1, 1001, 1.5, "2", True],
+)
+def test_execute_read_query_with_columns_rejects_invalid_limit(
+    monkeypatch,
+    max_rows,
+):
+
+    monkeypatch.setattr(
+        sql_tools,
+        "get_connection",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("参数非法时不应连接数据库")
+        ),
+    )
+
+    with pytest.raises(ValueError, match="max_rows"):
+        sql_tools.execute_read_query_with_columns(
+            "SELECT brand_name FROM brands",
+            max_rows=max_rows,
+        )
+
+
+def test_execute_read_query_keeps_row_list_behavior(monkeypatch):
+
+    cursor = make_fake_connection(
+        monkeypatch,
+        ["brand_name"],
+        [("A",), ("B",)],
+    )
+
+    result = sql_tools.execute_read_query(
+        "SELECT brand_name FROM brands"
+    )
+
+    assert result == [("A",), ("B",)]
+    assert cursor.executions[0][0] == "SET TRANSACTION READ ONLY"
+    assert cursor.executions[1][0] == (
+        "SET LOCAL statement_timeout = '30000ms'"
+    )

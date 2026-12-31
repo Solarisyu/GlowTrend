@@ -563,3 +563,291 @@ def test_generate_sql_rejects_invalid_max_retries(
             "查询品牌",
             max_retries=invalid_retries,
         )
+
+
+# ==========================================
+# 15. 字段存在性校验
+# ==========================================
+
+def test_generate_sql_returns_allowed_columns(monkeypatch):
+
+    monkeypatch.setattr(
+        text_to_sql,
+        "get_database_schema",
+        lambda schema_name: FAKE_SCHEMA,
+    )
+
+    fake_client = make_fake_client(
+        "SELECT product_name, price_usd "
+        "FROM products WHERE price_usd > 100 LIMIT 10"
+    )
+
+    result = text_to_sql.generate_sql(
+        "查询价格高于100美元的产品",
+        client=fake_client,
+    )
+
+    assert "price_usd" in result["allowed_columns"]["products"]
+    assert "brand_name" in result["allowed_columns"]["brands"]
+
+
+def test_generate_sql_rejects_unknown_column_without_retry(
+    monkeypatch,
+):
+
+    monkeypatch.setattr(
+        text_to_sql,
+        "get_database_schema",
+        lambda schema_name: FAKE_SCHEMA,
+    )
+
+    fake_client = make_fake_client(
+        "SELECT not_exists FROM products LIMIT 5"
+    )
+
+    with pytest.raises(ValueError, match="字段校验失败"):
+        text_to_sql.generate_sql(
+            "查询产品",
+            client=fake_client,
+            max_retries=0,
+        )
+
+
+def test_generate_sql_retries_after_unknown_column_error(
+    monkeypatch,
+):
+
+    monkeypatch.setattr(
+        text_to_sql,
+        "get_database_schema",
+        lambda schema_name: FAKE_SCHEMA,
+    )
+
+    fake_client, calls = make_sequence_client([
+        "SELECT not_exists FROM products LIMIT 5",
+        "SELECT product_name FROM products LIMIT 5",
+    ])
+
+    result = text_to_sql.generate_sql(
+        "查询前五个产品",
+        client=fake_client,
+    )
+
+    assert result["generation_attempts"] == 2
+    assert result["retry_count"] == 1
+    assert result["validated"] is True
+
+    correction_prompt = (
+        calls["requests"][1]["messages"][-1]["content"]
+    )
+    assert "字段校验失败" in correction_prompt
+    assert (
+        result["correction_history"][0]["stage"]
+        == "SQL 安全校验"
+    )
+
+
+def test_generate_sql_accepts_cte_alias_and_subquery(monkeypatch):
+
+    monkeypatch.setattr(
+        text_to_sql,
+        "get_database_schema",
+        lambda schema_name: FAKE_SCHEMA,
+    )
+
+    sql = """
+    WITH product_totals AS (
+        SELECT
+            p.product_id,
+            p.product_name,
+            COUNT(r.review_id) AS review_count
+        FROM products p
+        LEFT JOIN reviews r
+            ON p.product_id = r.product_id
+        GROUP BY
+            p.product_id,
+            p.product_name
+    )
+    SELECT
+        t.product_name,
+        t.review_count
+    FROM product_totals t
+    WHERE t.review_count > 0
+    ORDER BY t.review_count DESC
+    LIMIT 5
+    """
+
+    fake_client = make_fake_client(sql)
+
+    result = text_to_sql.generate_sql(
+        "评论最多的五个产品",
+        client=fake_client,
+    )
+
+    assert result["validated"] is True
+    assert result["security_validated"] is True
+
+
+# ==========================================
+# 16. 品牌产品数量口径
+# ==========================================
+
+BRAND_PRODUCT_REVIEW_SCHEMA = {
+    "schema": "public",
+    "relations": [
+        {
+            "name": "brands",
+            "type": "table",
+            "columns": [
+                {
+                    "name": "brand_id",
+                    "data_type": "integer",
+                    "nullable": False,
+                },
+                {
+                    "name": "brand_name",
+                    "data_type": "character varying",
+                    "nullable": False,
+                },
+            ],
+            "primary_key": ["brand_id"],
+            "foreign_keys": [],
+            "unique_constraints": [],
+            "view_definition": None,
+        },
+        {
+            "name": "products",
+            "type": "table",
+            "columns": [
+                {
+                    "name": "product_id",
+                    "data_type": "character varying",
+                    "nullable": False,
+                },
+                {
+                    "name": "brand_id",
+                    "data_type": "integer",
+                    "nullable": False,
+                },
+                {
+                    "name": "product_name",
+                    "data_type": "text",
+                    "nullable": False,
+                },
+            ],
+            "primary_key": ["product_id"],
+            "foreign_keys": [],
+            "unique_constraints": [],
+            "view_definition": None,
+        },
+        {
+            "name": "reviews",
+            "type": "table",
+            "columns": [
+                {
+                    "name": "review_id",
+                    "data_type": "bigint",
+                    "nullable": False,
+                },
+                {
+                    "name": "product_id",
+                    "data_type": "character varying",
+                    "nullable": False,
+                },
+                {
+                    "name": "rating",
+                    "data_type": "smallint",
+                    "nullable": False,
+                },
+            ],
+            "primary_key": ["review_id"],
+            "foreign_keys": [],
+            "unique_constraints": [],
+            "view_definition": None,
+        },
+    ],
+}
+
+
+def test_text_to_sql_prompt_defines_product_count_semantics():
+
+    prompt = text_to_sql.SYSTEM_PROMPT
+
+    assert "product_count" in prompt
+    assert "包括没有任何评论的产品" in prompt
+    assert "LEFT JOIN products" in prompt
+    assert "LEFT JOIN reviews" in prompt
+    assert "COUNT(DISTINCT p.product_id)" in prompt
+    assert "COUNT(r.review_id)" in prompt
+    assert "AVG(r.rating)" in prompt
+    assert (
+        "COUNT(DISTINCT CASE WHEN r.review_id IS NOT NULL"
+        in prompt
+    )
+    assert "禁止使用 INNER JOIN reviews" in prompt
+
+    # 原有业务规则继续保留。
+    assert "recommendation_rate_pct" in prompt
+    assert "recommendation_coverage_pct" in prompt
+    assert "actual_average_rating * actual_review_count" in prompt
+    assert "2008-08-28 至 2023-03-21" in prompt
+
+
+def test_generate_sql_retries_inner_join_until_left_join(
+    monkeypatch,
+):
+
+    monkeypatch.setattr(
+        text_to_sql,
+        "get_database_schema",
+        lambda schema_name: BRAND_PRODUCT_REVIEW_SCHEMA,
+    )
+
+    wrong_sql = """
+    SELECT
+        b.brand_name,
+        COUNT(DISTINCT p.product_id) AS product_count,
+        COUNT(r.review_id) AS review_count,
+        AVG(r.rating) AS avg_rating
+    FROM brands b
+    JOIN products p ON b.brand_id = p.brand_id
+    JOIN reviews r ON p.product_id = r.product_id
+    GROUP BY b.brand_id, b.brand_name
+    """
+
+    corrected_sql = """
+    SELECT
+        b.brand_name,
+        COUNT(DISTINCT p.product_id) AS product_count,
+        COUNT(r.review_id) AS review_count,
+        AVG(r.rating) AS avg_rating
+    FROM brands b
+    LEFT JOIN products p ON b.brand_id = p.brand_id
+    LEFT JOIN reviews r ON p.product_id = r.product_id
+    GROUP BY b.brand_id, b.brand_name
+    """
+
+    fake_client, calls = make_sequence_client([
+        wrong_sql,
+        corrected_sql,
+    ])
+
+    result = text_to_sql.generate_sql(
+        "统计每个品牌的产品数量、评论数量和平均评分",
+        client=fake_client,
+    )
+
+    assert result["generation_attempts"] == 2
+    assert result["retry_count"] == 1
+    assert result["validated"] is True
+    assert "LEFT JOIN reviews" in result["sql"]
+
+    correction_prompt = (
+        calls["requests"][1]["messages"][-1]["content"]
+    )
+    assert "product_count" in correction_prompt
+    assert "INNER JOIN reviews" in correction_prompt
+    assert (
+        result["correction_history"][0]["stage"]
+        == "SQL 业务规则校验"
+    )

@@ -5,14 +5,97 @@ from app.db import get_connection
 # 1. 通用只读 SQL 查询
 # ==========================================
 
-def execute_read_query(sql, params=None):
-    """执行只读 SQL 查询，并设置 30 秒语句超时。"""
+STATEMENT_TIMEOUT_MS = 30000
+MAX_RESULT_ROWS = 1000
+
+
+def _run_readonly_query(sql, params, timeout_ms, max_rows=None):
+    """
+    在 PostgreSQL 只读事务中执行查询，并设置语句超时。
+
+    返回 (columns, rows, truncated)。
+    max_rows 为 None 时不限制返回行数。
+    """
+
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute("SET LOCAL statement_timeout = '30s'")
+            cur.execute(
+                f"SET LOCAL statement_timeout = '{timeout_ms}ms'"
+            )
             cur.execute(sql, params)
-            return cur.fetchall()
+
+            columns = [
+                (
+                    column.name
+                    if hasattr(column, "name")
+                    else column[0]
+                )
+                for column in (cur.description or [])
+            ]
+
+            if max_rows is None:
+                rows = cur.fetchall()
+                truncated = False
+            else:
+                rows = cur.fetchmany(max_rows + 1)
+                truncated = len(rows) > max_rows
+                if truncated:
+                    rows = rows[:max_rows]
+
+            return columns, rows, truncated
+
+
+def execute_read_query(sql, params=None):
+    """执行只读 SQL 查询，并设置 30 秒语句超时。"""
+    _, rows, _ = _run_readonly_query(
+        sql,
+        params,
+        STATEMENT_TIMEOUT_MS,
+    )
+    return rows
+
+
+def execute_read_query_with_columns(
+    sql,
+    params=None,
+    max_rows=None,
+    timeout_ms=STATEMENT_TIMEOUT_MS,
+):
+    """
+    执行只读 SQL，并返回字段名、数据行和截断标记。
+
+    调用前必须已完成 SQL 安全校验与业务校验。
+    超过 max_rows 时只返回前 max_rows 行，truncated=True。
+    """
+
+    if max_rows is not None:
+        if (
+            type(max_rows) is not int
+            or not 1 <= max_rows <= MAX_RESULT_ROWS
+        ):
+            raise ValueError(
+                f"max_rows 必须是 1 到 {MAX_RESULT_ROWS} 之间的整数"
+            )
+
+    if type(timeout_ms) is not int or timeout_ms <= 0:
+        raise ValueError("timeout_ms 必须是正整数")
+
+    columns, rows, truncated = _run_readonly_query(
+        sql,
+        params,
+        timeout_ms,
+        max_rows=max_rows,
+    )
+
+    return {
+        "columns": columns,
+        "rows": rows,
+        "row_count": len(rows),
+        "row_limit": max_rows,
+        "truncated": truncated,
+        "statement_timeout_ms": timeout_ms,
+    }
 
 
 # ==========================================

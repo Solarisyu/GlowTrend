@@ -53,10 +53,35 @@ SYSTEM_PROMPT = """
    actual_review_count 表示数据库中实际存在的评论记录数。
    查询实际评论量时必须使用 actual_review_count 或 reviews 表。
 
-2. 统计产品数量时，注意一对多 JOIN 导致的重复计数。
-   必要时使用 COUNT(DISTINCT product_id)。
+2. 品牌产品数量 product_count 默认表示品牌关联的全部产品，
+   包括没有任何评论的产品。
+   统计产品数量时必须使用 COUNT(DISTINCT p.product_id)，
+   不得使用 COUNT(*) 或 COUNT(r.review_id) 替代。
 
-3. 品牌整体平均评分：
+3. 品牌产品数量与评论指标联合统计时，必须使用：
+
+   FROM brands b
+   LEFT JOIN products p ON p.brand_id = b.brand_id
+   LEFT JOIN reviews r ON r.product_id = p.product_id
+
+   禁止使用 INNER JOIN reviews（或 JOIN reviews）
+   排除没有评论的产品。
+
+4. 实际评论数量使用 COUNT(r.review_id)。
+   LEFT JOIN 后无评论产品的 r.review_id 为 NULL，
+   不会被计入评论数量。
+
+5. 平均评分使用 AVG(r.rating)，只统计有效评论评分。
+   无评论产品不会计入平均评分，也不影响平均评分结果。
+
+6. 只有用户明确要求统计“有评论的产品数量”时，才使用：
+
+   COUNT(DISTINCT CASE WHEN r.review_id IS NOT NULL
+                       THEN p.product_id END)
+
+   不得把该条件计数当作默认的 product_count。
+
+7. 品牌整体平均评分：
 
    直接关联 reviews 表时：
    使用 AVG(r.rating)。
@@ -71,21 +96,21 @@ SYSTEM_PROMPT = """
 
    如果需要最高精度，优先使用原始 reviews.rating 计算。
 
-4. recommendation_rate_pct 表示明确推荐评论
+8. recommendation_rate_pct 表示明确推荐评论
    在具有明确推荐状态的评论中的比例。
 
-5. recommendation_coverage_pct 表示具有明确推荐状态的评论
+9. recommendation_coverage_pct 表示具有明确推荐状态的评论
    占全部评论的比例。
 
-6. 多个产品的整体推荐率必须根据推荐状态数量加权，
-   不得直接 AVG(recommendation_rate_pct)。
+10. 多个产品的整体推荐率必须根据推荐状态数量加权，
+    不得直接 AVG(recommendation_rate_pct)。
 
-7. 缺失的 is_recommended 不得视为不推荐。
+11. 缺失的 is_recommended 不得视为不推荐。
 
-8. 评论数量不代表产品销量或市场份额。
+12. 评论数量不代表产品销量或市场份额。
 
-9. 数据集评论时间范围为 2008-08-28 至 2023-03-21，
-   不得描述为当前实时市场数据。
+13. 数据集评论时间范围为 2008-08-28 至 2023-03-21，
+    不得描述为当前实时市场数据。
 
 三、SQL 安全规则
 
@@ -105,6 +130,11 @@ SYSTEM_PROMPT = """
 4. 使用 NULLIF 防止除零错误。
 5. 使用明确的排名排序规则。
 6. 不得编造字段或数据库关系。
+7. 品牌产品数量必须覆盖无评论产品，检查是否误用
+   INNER JOIN reviews 或 WHERE r.review_id IS NOT NULL
+   排除了无评论产品。
+8. 条件计数只用于用户明确要求“有评论的产品数量”，
+   不得替代默认的 product_count。
 
 五、输出要求
 
@@ -200,6 +230,38 @@ def build_schema_context(schema):
     }
 
     return schema_context, allowed_relations
+
+
+# ==========================================
+# 3.1 构建字段白名单
+# ==========================================
+
+def build_allowed_columns(schema_context):
+    """
+    从 Schema 上下文中提取每个数据表/视图的真实字段名。
+
+    字段存在性校验使用该映射，保证模型生成的 SQL 只能引用
+    数据库 Schema 中真实存在的字段。
+    """
+
+    allowed_columns = {}
+
+    for relation in schema_context.get("relations", []):
+
+        relation_name = str(
+            relation.get("name", "")
+        ).strip()
+
+        if not relation_name:
+            continue
+
+        allowed_columns[relation_name.lower()] = sorted({
+            str(column["name"])
+            for column in relation.get("columns", [])
+            if column.get("name")
+        })
+
+    return allowed_columns
 
 
 # ==========================================
@@ -367,6 +429,10 @@ def generate_sql(
         build_schema_context(schema)
     )
 
+    allowed_columns = build_allowed_columns(
+        schema_context
+    )
+
     # 5. 获取 DeepSeek 客户端
     if client is None:
         client = get_client()
@@ -431,6 +497,7 @@ def generate_sql(
                 sql,
                 schema_name=schema_name,
                 allowed_relations=allowed_relations,
+                allowed_columns=allowed_columns,
             )
 
             # 8.4 业务规则校验
@@ -455,6 +522,7 @@ def generate_sql(
                 "allowed_relations": sorted(
                     allowed_relations
                 ),
+                "allowed_columns": allowed_columns,
                 "generation_attempts": attempt,
                 "retry_count": attempt - 1,
                 "max_retries": max_retries,

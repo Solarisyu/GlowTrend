@@ -11,6 +11,9 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from app.llm import get_client
 from app.tools.schema_tools import get_database_schema
+from app.tools.natural_language_query import (
+    query_database_natural_language,
+)
 
 from app.tools.sql_tools import (
     get_table_counts,
@@ -33,7 +36,7 @@ class AgentState(TypedDict):
 # 2. 注册数据库工具
 # ==========================================
 
-def define_tool(name, description, properties):
+def define_tool(name, description, properties, required=None):
     return {
         "type": "function",
         "function": {
@@ -42,7 +45,7 @@ def define_tool(name, description, properties):
             "parameters": {
                 "type": "object",
                 "properties": properties,
-                "required": [],
+                "required": list(required or []),
                 "additionalProperties": False,
             },
         },
@@ -124,6 +127,25 @@ TOOLS = [
                 "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
             }
         },
+    ),
+
+    define_tool(
+        "query_database_natural_language",
+        "当现有固定数据库工具无法完成问题时使用：根据自然语言问题生成只读 PostgreSQL SQL，经安全校验和 GlowTrend 业务规则校验后执行，并返回 SQL、字段名、数据行、返回上限与截断标记。适用于自定义筛选、聚合、分组、复杂 JOIN 或固定工具不支持的统计。已有固定工具能完成的问题不要使用本工具，也不得与固定工具重复查询同一数据。",
+        {
+            "question": {
+                "type": "string",
+                "minLength": 1,
+                "description": "完整、自包含的自然语言数据问题。请写清筛选条件、统计指标、分组维度、排序和数量限制等分析口径。不要传入 SQL 语句。",
+            },
+            "schema_name": {
+                "type": "string",
+                "description": "PostgreSQL schema 名称，默认 public。",
+                "default": "public",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            },
+        },
+        required=["question"],
     ),
 ]
 
@@ -333,6 +355,17 @@ def tool_get_database_schema(schema_name="public"):
     return get_database_schema(schema_name=schema_name)
 
 
+def tool_query_database_natural_language(
+    question,
+    schema_name="public",
+):
+    """通过自然语言生成、校验并执行只读 SQL 查询。"""
+    return query_database_natural_language(
+        question=question,
+        schema_name=schema_name,
+    )
+
+
 # ==========================================
 # 4. 工具白名单
 # ==========================================
@@ -344,6 +377,9 @@ TOOL_FUNCTIONS = {
     "get_brand_rating_extremes": tool_get_brand_rating_extremes,
     "get_review_trends": tool_get_review_trends,
     "get_database_schema": tool_get_database_schema,
+    "query_database_natural_language": (
+        tool_query_database_natural_language
+    ),
 }
 
 
@@ -420,11 +456,29 @@ SYSTEM_PROMPT = """
     用户明确指定其他 schema 时，传入对应 schema_name。
 15. get_database_schema 只读取数据库元数据，不读取业务数据行。
     单纯的数据库结构查询只调用该工具，不得额外调用业务分析工具。
+16. 已有固定工具能够完成的问题，必须优先使用固定工具。
+    需要自定义筛选、聚合、分组、复杂 JOIN，或现有固定工具无法满足的问题，
+    使用 query_database_natural_language。
+17. 调用 query_database_natural_language 时，question 必须是完整、自包含的
+    自然语言分析问题，写清筛选条件、统计指标、分组维度、排序和数量限制。
+    不得在 question 中传入或要求执行原始 SQL。
+18. 不允许对同一问题重复调用固定工具和 query_database_natural_language
+    获取相同数据，也不得用多个工具重复获取相同数据。
+19. 不允许自行编写、修改或执行原始 SQL。所有动态 SQL 必须经过
+    query_database_natural_language 生成、校验并执行，不得尝试绕过工具
+    直接访问数据库。
+20. query_database_natural_language 返回的 sql 只是查询记录，不得据此
+    自行改写或再次执行 SQL；必须依据返回的 rows、columns 和 validation 回答。
+    validation 未全部通过或工具报错时，如实说明失败原因，不得编造数据。
+21. query_database_natural_language 返回的 row_limit 是返回行数上限。
+    truncated 为 true 表示结果已被截断；必须向用户明确说明只返回了部分结果，
+    不得把部分结果描述为完整结果，也不得编造未返回的数据。
 
 数据分析规则：
 
 1. 不得编造数据库数据。
-2. 不允许自行编写或执行 SQL。
+2. 不允许自行编写或执行原始 SQL；所有动态 SQL 必须通过
+   query_database_natural_language 生成、校验并执行。
 3. 必须区分评论量排名与评分排名。
 4. highest 表示最高评分，lowest 表示最低评分。
 5. 必须说明查询范围、统计粒度及必要的数据限制。
@@ -460,6 +514,27 @@ SYSTEM_PROMPT = """
     对于 summary 未提供的自定义子区间汇总，不得猜测或编造。
 19. 展示趋势时可以引用 results 中的逐期数据，但必须准确保留原始数值；
     不得把推荐率、推荐覆盖率和平均评分混为一谈。
+20. 品牌或跨产品整体平均评分规则必须统一：
+    - 直接从 reviews 表统计时，使用 AVG(r.rating)。
+    - 使用 product_review_stats 视图跨产品汇总时，必须按评论数量加权：
+      SUM(actual_average_rating * actual_review_count)
+      / NULLIF(SUM(actual_review_count), 0)。
+    - 禁止直接 AVG(actual_average_rating)，不得让每个产品获得相同权重。
+21. 使用动态查询工具时，必须延续上述评论统计口径、推荐率、
+    推荐数据覆盖率、时间范围和不完整周期规则。
+    注意 JOIN 可能造成重复计数；必要时使用 COUNT(DISTINCT ...)
+    或先聚合再关联，并在回答中说明查询范围与限制。
+22. 品牌产品数量 product_count 默认表示品牌关联的全部产品，
+    包括没有任何评论的产品。品牌产品数量与评论指标联合统计时，
+    必须使用 LEFT JOIN products 和 LEFT JOIN reviews，
+    产品数量使用 COUNT(DISTINCT p.product_id)，
+    实际评论数量使用 COUNT(r.review_id)，
+    平均评分使用 AVG(r.rating)。禁止用 INNER JOIN reviews
+    排除没有评论的产品。
+    只有用户明确要求“有评论的产品数量”时，才使用
+    COUNT(DISTINCT CASE WHEN r.review_id IS NOT NULL
+                        THEN p.product_id END)。
+    固定工具 get_top_brands_by_reviews 已按品牌全部产品数量口径统计。
 
 Schema 元数据统计规则：
 
@@ -684,7 +759,7 @@ def main():
     print("=" * 60)
 
     print("技术架构：DeepSeek + LangGraph + PostgreSQL")
-    print("已注册5个数据库分析工具")
+    print(f"已注册 {len(TOOLS)} 个数据库工具")
     print("已启用 LangGraph MemorySaver")
     print("输入 /reset 开始新对话")
     print("输入 exit 退出程序")

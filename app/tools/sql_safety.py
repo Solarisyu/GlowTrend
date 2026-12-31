@@ -3,6 +3,7 @@ import re
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.qualify import qualify
 
 
 DEFAULT_SCHEMA = "public"
@@ -50,7 +51,38 @@ DANGEROUS_FUNCTIONS = {
     "lo_export",
     "dblink",
     "dblink_exec",
+    # 可执行任意 SQL 文本 / 读取全局系统信息的函数
+    "query_to_xml",
+    "query_to_xmlschema",
+    "query_to_xml_and_xmlschema",
+    "table_to_xml",
+    "table_to_xmlschema",
+    "table_to_xml_and_xmlschema",
+    "schema_to_xml",
+    "schema_to_xmlschema",
+    "schema_to_xml_and_xmlschema",
+    "database_to_xml",
+    "database_to_xmlschema",
+    "database_to_xml_and_xmlschema",
+    "cursor_to_xml",
+    "cursor_to_xmlschema",
+    "current_setting",
+    "current_database",
+    "current_schema",
+    "current_schemas",
+    "current_user",
+    "session_user",
+    "version",
+    "current_version",
+    "inet_server_addr",
+    "inet_server_port",
+    "inet_client_addr",
+    "inet_client_port",
 }
+
+# PostgreSQL 系统管理函数统一使用 pg_ 前缀（如 pg_terminate_backend）。
+# 业务分析不需要调用这些函数，直接按前缀拒绝。
+DANGEROUS_FUNCTION_PREFIXES = ("pg_",)
 
 MAX_SQL_LENGTH = 10000
 
@@ -73,6 +105,7 @@ def validate_readonly_sql(
     sql,
     schema_name=DEFAULT_SCHEMA,
     allowed_relations=None,
+    allowed_columns=None,
 ):
     """
     验证 SQL 是否为安全的只读查询。
@@ -86,6 +119,12 @@ def validate_readonly_sql(
     6. 禁止危险函数
     7. 限制 Schema
     8. 限制数据表和视图
+    9. 当提供字段元数据时，校验引用的字段真实存在
+
+    allowed_columns:
+        None：跳过字段存在性校验（仅用于没有 Schema 元数据的兼容场景）。
+        dict：{表名: [字段名, ...]}，必须覆盖 SQL 中引用的所有真实表字段。
+        动态查询链路应始终传入该参数。
     """
 
     if not isinstance(sql, str) or not sql.strip():
@@ -157,6 +196,13 @@ def validate_readonly_sql(
                     f"禁止调用危险函数: {function_name}"
                 )
 
+            if function_name.startswith(
+                DANGEROUS_FUNCTION_PREFIXES
+            ):
+                raise ValueError(
+                    f"禁止调用数据库系统函数: {function_name}"
+                )
+
     # 5. 收集 CTE 名称
     cte_names = set()
 
@@ -193,7 +239,10 @@ def validate_readonly_sql(
 
             db_name = identifier_name(db_node)
 
-            if db_name != schema_name.lower():
+            if db_name not in {
+                schema_name,
+                schema_name.lower(),
+            }:
                 raise ValueError(
                     f"不允许访问 Schema: {db_name}"
                 )
@@ -215,5 +264,55 @@ def validate_readonly_sql(
     # 7. 禁止不访问业务数据表的查询
     if base_table_count == 0:
         raise ValueError("SQL 必须查询允许的业务数据表")
+
+    # 8. 字段存在性校验
+    # 使用 sqlglot 的 qualify 解析 CTE、表别名、子查询和输出列别名，
+    # 再以真实 Schema 字段映射逐列解析。未提供的字段会被拒绝。
+    if allowed_columns is not None:
+
+        if not isinstance(allowed_columns, dict):
+            raise ValueError(
+                "字段元数据格式必须为表名到字段列表的映射"
+            )
+
+        column_schema = {}
+
+        for relation_name, columns in allowed_columns.items():
+
+            normalized_relation = str(
+                relation_name
+            ).lower()
+
+            # 只使用当前白名单内的数据表，避免元数据被用来放宽表限制。
+            if normalized_relation not in allowed:
+                continue
+
+            if isinstance(columns, dict):
+                column_names = list(columns.keys())
+            else:
+                column_names = list(columns or [])
+
+            column_schema[normalized_relation] = {
+                str(column_name): "TEXT"
+                for column_name in column_names
+                if str(column_name).strip()
+            }
+
+        if not column_schema:
+            raise ValueError(
+                "SQL 字段校验失败：缺少可用的字段元数据"
+            )
+
+        try:
+            qualify(
+                tree.copy(),
+                schema=column_schema,
+                db=schema_name,
+                validate_qualify_columns=True,
+            )
+        except Exception as exc:
+            raise ValueError(
+                f"SQL 字段校验失败: {exc}"
+            ) from exc
 
     return sql
